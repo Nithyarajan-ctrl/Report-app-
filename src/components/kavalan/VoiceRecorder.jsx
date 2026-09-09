@@ -161,7 +161,10 @@ function toHTMLDate(ddmmyyyy) {
   if (!ddmmyyyy || typeof ddmmyyyy !== "string") return "";
   const parts = ddmmyyyy.split(/[\/\-]/);
   if (parts.length !== 3) return "";
-  const [dd, mm, yyyy] = parts;
+  const [first, second, third] = parts;
+  const [dd, mm, yyyy] = first.length === 4
+    ? [third, second, first]
+    : [first, second, third];
   if (!dd || !mm || !yyyy || yyyy.length !== 4) return "";
   return `${yyyy}-${mm.padStart(2,"0")}-${dd.padStart(2,"0")}`;
 }
@@ -181,6 +184,9 @@ function normalizeExtracted(extracted) {
   if (!extracted) return extracted;
   return {
     ...extracted,
+    ipcSections: extracted.ipcSections?.length
+      ? extracted.ipcSections
+      : (extracted.bnsSections || []),
     incidentDate: toHTMLDate(extracted.incidentDate),
     incidentTime: toHTMLTime(extracted.incidentTime),
   };
@@ -216,75 +222,182 @@ function parseJSON(raw) {
   }
 }
 
-function useVoiceCapture(language) {
+function useVoiceCapture(language, transcribeAudio, deviceId) {
   const [recording, setRecording] = useState(false);
   const [transcript, setTranscript] = useState("");
   const [dots, setDots] = useState("");
   const [error, setError] = useState("");
   const recognitionRef = useRef(null);
+  const streamRef = useRef(null);
+  const processedStreamRef = useRef(null);
+  const audioContextRef = useRef(null);
+  const recorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
   const dotsRef = useRef(null);
   const isRecordingRef = useRef(false);
   const transcriptRef = useRef("");
 
-  const start = (onDone) => {
+  useEffect(() => () => {
+    isRecordingRef.current = false;
+    clearInterval(dotsRef.current);
+    try { recognitionRef.current?.stop(); } catch (_) {}
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    processedStreamRef.current?.getTracks().forEach((track) => track.stop());
+    audioContextRef.current?.close();
+  }, []);
+
+  const start = async () => {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) { setError("Please use Chrome browser for voice recording."); return; }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError("Microphone capture is not supported. Use the latest Chrome or Edge browser.");
+      return;
+    }
     setError(""); setTranscript(""); transcriptRef.current = "";
     isRecordingRef.current = true;
 
-    const r = new SR();
-    recognitionRef.current = r;
-    r.lang = LANG_MAP[language?.code] || "en-IN";
-    r.continuous = false;
-    r.interimResults = false;
-    r.maxAlternatives = 1;
-
-    r.onresult = (e) => {
-      const text = e.results[0][0].transcript;
-      const updated = transcriptRef.current ? transcriptRef.current + " " + text : text;
-      transcriptRef.current = updated.trim();
-      setTranscript(updated.trim());
-    };
-
-    r.onerror = (e) => {
-      if (e.error === "not-allowed") {
-        setError("Microphone access denied. Allow microphone in browser settings.");
-        isRecordingRef.current = false; setRecording(false);
-      } else if (e.error !== "no-speech") {
-        console.warn("Speech recognition error:", e.error);
+    try {
+      const audio = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: { ideal: 1 },
+        sampleRate: { ideal: 48000 },
+        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+      };
+      try {
+        streamRef.current = await navigator.mediaDevices.getUserMedia({ audio });
+      } catch (error) {
+        // A disconnected headset should not prevent the default microphone
+        // from working after the user changes devices.
+        if (!deviceId) throw error;
+        streamRef.current = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
       }
-    };
-
-    r.onend = () => {
-      if (isRecordingRef.current) {
-        try { r.start(); } catch (_) {}
-      } else {
-        setRecording(false);
-        clearInterval(dotsRef.current);
-        const final = transcriptRef.current.trim();
-        if (final) onDone?.(final);
+      if (window.MediaRecorder) {
+        // Enhance speech before encoding it. This removes low-frequency rumble,
+        // limits sudden volume changes, and raises quiet headset microphones.
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        let recordingStream = streamRef.current;
+        if (AudioContextClass) {
+          const context = new AudioContextClass();
+          await context.resume();
+          const source = context.createMediaStreamSource(streamRef.current);
+          const highPass = context.createBiquadFilter();
+          highPass.type = "highpass";
+          highPass.frequency.value = 90;
+          const lowPass = context.createBiquadFilter();
+          lowPass.type = "lowpass";
+          lowPass.frequency.value = 9000;
+          const compressor = context.createDynamicsCompressor();
+          compressor.threshold.value = -36;
+          compressor.knee.value = 18;
+          compressor.ratio.value = 4;
+          compressor.attack.value = 0.003;
+          compressor.release.value = 0.2;
+          const gain = context.createGain();
+          gain.gain.value = 1.35;
+          const destination = context.createMediaStreamDestination();
+          source.connect(highPass).connect(lowPass).connect(compressor).connect(gain).connect(destination);
+          audioContextRef.current = context;
+          processedStreamRef.current = destination.stream;
+          recordingStream = destination.stream;
+        }
+        const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus" : "";
+        const recorder = new MediaRecorder(recordingStream, mimeType ? { mimeType } : undefined);
+        audioChunksRef.current = [];
+        recorder.ondataavailable = (event) => {
+          if (event.data.size > 0) audioChunksRef.current.push(event.data);
+        };
+        recorderRef.current = recorder;
+        recorder.start(250);
       }
-    };
+    } catch {
+      isRecordingRef.current = false;
+      setError("Microphone access failed. Select your earphone microphone and allow browser access.");
+      return;
+    }
 
-    r.start();
+    if (SR) {
+      const r = new SR();
+      recognitionRef.current = r;
+      r.lang = LANG_MAP[language?.code] || "en-IN";
+      r.continuous = true;
+      r.interimResults = true;
+      r.maxAlternatives = 3;
+      r.onresult = (e) => {
+        let finalText = "";
+        let interimText = "";
+        for (let i = e.resultIndex; i < e.results.length; i += 1) {
+          if (e.results[i].isFinal) finalText += ` ${e.results[i][0].transcript}`;
+          else interimText += ` ${e.results[i][0].transcript}`;
+        }
+        if (finalText.trim()) {
+          transcriptRef.current = `${transcriptRef.current} ${finalText}`.trim();
+        }
+        // Show interim words immediately so the citizen can see that the
+        // headset is being heard and does not repeat the statement.
+        const preview = `${transcriptRef.current} ${interimText}`.trim();
+        if (preview) setTranscript(preview);
+      };
+      r.onerror = (e) => {
+        if (e.error === "not-allowed") setError("Microphone access denied. Allow microphone in browser settings.");
+        else if (e.error !== "no-speech" && e.error !== "aborted") console.warn("Speech recognition error:", e.error);
+      };
+      r.onend = () => {
+        if (isRecordingRef.current) {
+          try { r.start(); } catch (_) {}
+        }
+      };
+      try { r.start(); } catch (_) {}
+    } else {
+      setError("Live text preview is unavailable in this browser. Your recorded audio will still be transcribed when you stop.");
+    }
+
     setRecording(true);
     let d = 0;
     dotsRef.current = setInterval(() => { d = (d + 1) % 4; setDots(".".repeat(d)); }, 500);
     setTimeout(() => {
       if (isRecordingRef.current) {
         isRecordingRef.current = false;
-        try { r.stop(); } catch (_) {}
+        try { recognitionRef.current?.stop(); } catch (_) {}
       }
     }, 90000);
   };
 
-  const stop = (onDone) => {
+  const stop = async (onDone) => {
     isRecordingRef.current = false;
     try { recognitionRef.current?.stop(); } catch (_) {}
     clearInterval(dotsRef.current);
     setRecording(false);
-    const final = transcriptRef.current.trim();
-    if (final) onDone?.(final);
+
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      await new Promise((resolve) => {
+        recorder.addEventListener("stop", resolve, { once: true });
+        recorder.stop();
+      });
+    }
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    processedStreamRef.current?.getTracks().forEach((track) => track.stop());
+    await audioContextRef.current?.close();
+    processedStreamRef.current = null;
+    audioContextRef.current = null;
+    recorderRef.current = null;
+    streamRef.current = null;
+
+    let final = transcriptRef.current.trim();
+    if (audioChunksRef.current.length && transcribeAudio) {
+      try {
+        const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
+        const whisperText = await transcribeAudio(blob);
+        if (whisperText?.trim()) final = whisperText.trim();
+      } catch (error) {
+        console.warn("Whisper transcription failed:", error.message);
+      }
+    }
+    if (final) await onDone?.(final);
   };
 
   return { recording, transcript, setTranscript, dots, error, start, stop };
@@ -300,21 +413,99 @@ export default function VoiceRecorder({ language, onComplete }) {
   const [processingLabel, setProcessingLabel] = useState("");
   const [approved, setApproved] = useState(false);
   const [processingError, setProcessingError] = useState("");
+  const [audioInputs, setAudioInputs] = useState([]);
+  const [audioInputId, setAudioInputId] = useState("");
+  const apiKey = import.meta.env.VITE_GROQ_API_KEY;
+  const geminiApiKey = import.meta.env.VITE_GEMINI_API_KEY;
 
-  const crimeVoice = useVoiceCapture(language);
-  const locationVoice = useVoiceCapture(language);
+  useEffect(() => {
+    let active = true;
+    const loadAudioInputs = async () => {
+      if (!navigator.mediaDevices?.enumerateDevices) return;
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      if (!active) return;
+      const inputs = devices.filter((device) => device.kind === "audioinput");
+      setAudioInputs(inputs);
+      if (!audioInputId && inputs[0]?.deviceId) setAudioInputId(inputs[0].deviceId);
+    };
+    loadAudioInputs();
+    navigator.mediaDevices?.addEventListener?.("devicechange", loadAudioInputs);
+    return () => {
+      active = false;
+      navigator.mediaDevices?.removeEventListener?.("devicechange", loadAudioInputs);
+    };
+  }, [audioInputId]);
+
+  const transcribeAudio = async (blob) => {
+    if (apiKey) {
+      try {
+        const body = new FormData();
+        body.append("file", blob, "statement.webm");
+        body.append("model", "whisper-large-v3-turbo");
+        body.append("temperature", "0");
+        if (language?.code && language.code.length <= 3) body.append("language", language.code);
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 30000);
+        const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${apiKey}` },
+          body,
+          signal: controller.signal,
+        }).finally(() => clearTimeout(timeout));
+        if (!response.ok) throw new Error(`Whisper HTTP ${response.status}`);
+        const data = await response.json();
+        if (data.text?.trim()) return data.text.trim();
+        throw new Error("Groq returned an empty transcript");
+      } catch (error) {
+        console.warn("Groq Whisper failed; trying Gemini audio fallback:", error.message);
+      }
+    }
+
+    if (geminiApiKey) {
+      const base64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1]);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 30000);
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [
+              { text: `Transcribe this citizen statement exactly in ${language?.name || "the spoken language"}. Return only the transcript.` },
+              { inlineData: { mimeType: blob.type || "audio/webm", data: base64 } },
+            ] }],
+            generationConfig: { temperature: 0, maxOutputTokens: 2000 },
+          }),
+          signal: controller.signal,
+        }
+      ).finally(() => clearTimeout(timeout));
+      if (!response.ok) throw new Error(`Gemini audio HTTP ${response.status}`);
+      const data = await response.json();
+      const transcript = data.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
+      if (transcript.trim()) return transcript.trim();
+      throw new Error("Gemini returned an empty transcript");
+    }
+    return "";
+  };
+
+  const crimeVoice = useVoiceCapture(language, transcribeAudio, audioInputId);
+  const locationVoice = useVoiceCapture(language, transcribeAudio, audioInputId);
 
   const latestExtractedRef = useRef(null);
   const latestCorrectedRef = useRef("");
   const groqManagerRef = useRef(null);
 
-  const apiKey = import.meta.env.VITE_GROQ_API_KEY;
-
   useEffect(() => {
-    if (apiKey) {
-      groqManagerRef.current = new GroqManager(apiKey);
+    if (apiKey || geminiApiKey) {
+      groqManagerRef.current = new GroqManager(apiKey, geminiApiKey);
     }
-  }, [apiKey]);
+  }, [apiKey, geminiApiKey]);
 
   const hasLocationFromCrime = !!(
     crimeExtracted?.incidentLocation ||
@@ -325,13 +516,15 @@ export default function VoiceRecorder({ language, onComplete }) {
   const processCrimeStatement = async (rawText) => {
     if (!rawText?.trim()) return;
     
-    if (!apiKey) {
-      setProcessingError("VITE_GROQ_API_KEY is not set. Add it to your .env file.");
-      return;
-    }
-
-    if (!groqManagerRef.current) {
-      setProcessingError("GroqManager not initialized. Check API key.");
+    if ((!apiKey && !geminiApiKey) || !groqManagerRef.current) {
+      const fallback = extractDataFallback(rawText) || {};
+      const normalized = normalizeExtracted(fallback);
+      setRawTranscript(rawText);
+      setCorrectedText(rawText);
+      setCrimeExtracted(normalized);
+      latestExtractedRef.current = normalized;
+      setProcessingError("AI enhancement is unavailable. Basic local extraction was applied; please review the fields.");
+      onComplete?.({ text: rawText, extracted: normalized, confidence: 0.55, language });
       return;
     }
 
@@ -487,7 +680,7 @@ OUTPUT FORMAT - Return ONLY this JSON structure:
   "vehicleNumber": "",
   "nearestLandmark": "",
   "locationCity": "",
-  "bnsSections": [],  // Use BNS 2023 section numbers (effective July 1, 2024)
+  "bnsSections": [],
   "ipcDetails": ""
 }`,
         },
@@ -525,13 +718,16 @@ OUTPUT FORMAT - Return ONLY this JSON structure:
 
     } catch (err) {
       console.error("Processing failed:", err);
-      setProcessingError(`Processing failed: ${err.message}`);
+      setProcessingError(`AI extraction failed: ${err.message}. Basic local extraction was applied; please review the fields.`);
       
-      // Still provide the raw text so user can proceed manually
+      // Still extract obvious fields locally so the later FIR pages are populated.
+      const fallback = extractDataFallback(rawText) || {};
+      const normalized = normalizeExtracted(fallback);
+      latestExtractedRef.current = normalized;
       onComplete?.({ 
         text: rawText, 
-        extracted: {}, 
-        confidence: 0.5, 
+        extracted: normalized,
+        confidence: 0.55,
         language,
         error: err.message
       });
@@ -557,10 +753,10 @@ OUTPUT FORMAT - Return ONLY this JSON structure:
     };
 
     // Simple regex extractions
-    const nameMatch = text.match(/my name is (\w+)/i);
-    if (nameMatch) extracted.complainantName = nameMatch[1];
+    const nameMatch = text.match(/(?:my name is|i am|this is)\s+([a-z][a-z .'-]{1,50})/i);
+    if (nameMatch) extracted.complainantName = nameMatch[1].split(/\s+(?:and|i live|from|my phone)\s+/i)[0].trim();
 
-    const phoneMatch = text.match(/phone (\d{10})/i);
+    const phoneMatch = text.match(/\b([6-9]\d{9})\b/);
     if (phoneMatch) extracted.complainantPhone = phoneMatch[1];
 
     const ageMatch = text.match(/age (\d+)/i);
@@ -571,14 +767,18 @@ OUTPUT FORMAT - Return ONLY this JSON structure:
     const ctx = getTodayContext();
     if (yesterdayMatch) extracted.incidentDate = ctx.yesterdayFormatted;
     else if (todayMatch) extracted.incidentDate = ctx.todayFormatted;
+    const dateMatch = text.match(/\b(\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\b/);
+    if (dateMatch) extracted.incidentDate = dateMatch[1];
 
     const timeMatch = text.match(/(\d{1,2})\s*(am|pm)/i);
     if (timeMatch) {
       extracted.incidentTime = `${timeMatch[1]}:00 ${timeMatch[2].toUpperCase()}`;
     }
 
-    const locationMatch = text.match(/near\s+([^,]+)/i);
+    const locationMatch = text.match(/(?:near|at|in|from)\s+([^,.!?]+(?:,\s*[^,.!?]+)?)/i);
     if (locationMatch) extracted.incidentLocation = locationMatch[1];
+    const cityMatch = text.match(/(?:in|at|from)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/);
+    if (cityMatch) extracted.locationCity = cityMatch[1];
 
     // Chain snatching detection
     if (text.match(/chain|snatched|snatch/i)) {
@@ -665,6 +865,25 @@ OUTPUT FORMAT - Return ONLY this JSON structure:
 
   const MicArea = ({ voice, onStop, onStart, hint }) => (
     <div className="flex flex-col items-center gap-3 py-5 border-2 border-dashed border-gray-200 rounded-xl bg-gray-50">
+      {audioInputs.length > 1 && !voice.recording && (
+        <div className="w-full max-w-sm px-4">
+          <label className="block text-xs font-semibold text-gray-600 mb-1">
+            Microphone input
+          </label>
+          <select
+            value={audioInputId}
+            onChange={(event) => setAudioInputId(event.target.value)}
+            className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs text-gray-700"
+          >
+            {audioInputs.map((device, index) => (
+              <option key={device.deviceId} value={device.deviceId}>
+                {device.label || `Microphone ${index + 1}`}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-[11px] text-gray-400">Choose your earphone or headset microphone.</p>
+        </div>
+      )}
       <button
         onClick={voice.recording ? () => voice.stop(onStop) : () => voice.start(onStart)}
         disabled={processing}
@@ -686,7 +905,10 @@ OUTPUT FORMAT - Return ONLY this JSON structure:
       <p className="text-sm text-gray-600 font-medium text-center px-4">
         {voice.recording ? `🔴 Listening${voice.dots} — tap to stop` : processing ? "⏳ Processing…" : "🎙️ Tap to start recording"}
       </p>
-      {!voice.recording && !processing && hint && (
+       {voice.error && (
+         <p className="text-xs text-red-600 text-center px-6">{voice.error}</p>
+       )}
+       {!voice.recording && !processing && hint && (
         <p className="text-xs text-gray-400 text-center px-6">{hint}</p>
       )}
     </div>

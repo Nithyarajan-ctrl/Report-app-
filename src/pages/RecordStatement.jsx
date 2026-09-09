@@ -341,8 +341,8 @@ export default function RecordStatement() {
           <div>
             <p className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-2">🇮🇳 22 Official Indian Languages</p>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {indianLangs.map(l => (
-                <button key={l.code} onClick={() => setLang(l)}
+                {indianLangs.map(l => (
+                  <button key={l.code} onClick={() => { setLang(l); setStep(1); }}
                   className={`p-2.5 rounded-xl border-2 text-center transition-all ${
                     lang?.code === l.code
                       ? "border-blue-600 bg-blue-50 shadow-sm"
@@ -360,8 +360,8 @@ export default function RecordStatement() {
           <div>
             <p className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-2">🌍 Tourist / Foreign Languages (28)</p>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {touristLangs.map(l => (
-                <button key={l.code} onClick={() => setLang(l)}
+                {touristLangs.map(l => (
+                  <button key={l.code} onClick={() => { setLang(l); setStep(1); }}
                   className={`p-2.5 rounded-xl border-2 text-center transition-all ${
                     lang?.code === l.code
                       ? "border-blue-600 bg-blue-50 shadow-sm"
@@ -391,6 +391,13 @@ export default function RecordStatement() {
           <p className="text-sm text-gray-500 mt-1">
             Speak in <strong>{lang?.native}</strong> — AI extracts all details automatically
           </p>
+          <button
+            type="button"
+            onClick={() => setStep(0)}
+            className="text-xs text-blue-600 hover:text-blue-800 underline mt-2"
+          >
+            Change language
+          </button>
         </div>
 
         <VoiceRecorder language={lang} onComplete={handleVoiceComplete} />

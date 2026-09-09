@@ -1,6 +1,7 @@
 class GroqManager {
-  constructor(apiKey) {
+  constructor(apiKey, geminiApiKey = "") {
     this.apiKey = apiKey;
+    this.geminiApiKey = geminiApiKey;
     this.primaryModel = "llama-3.3-70b-versatile";
     this.backupModels = [
       "llama-3.1-70b-versatile",
@@ -10,7 +11,31 @@ class GroqManager {
     this.baseURL = "https://api.groq.com/openai/v1/chat/completions";
   }
 
+  async fetchWithTimeout(url, options, timeoutMs = 25000) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   async chat(messages, maxTokens = 1200, temperature = 0) {
+    let geminiError = null;
+    if (this.geminiApiKey) {
+      try {
+        return await this.chatGemini(messages, maxTokens, temperature);
+      } catch (error) {
+        geminiError = error;
+        console.warn("Gemini failed, trying Groq/local fallback:", error.message);
+      }
+    }
+
+    if (!this.apiKey) {
+      throw geminiError || new Error("No AI provider configured");
+    }
+
     const models = [this.primaryModel, ...this.backupModels];
     
     for (const model of models) {
@@ -18,7 +43,7 @@ class GroqManager {
         try {
           console.log(`🤖 Trying model: ${model}, attempt: ${attempt + 1}`);
           
-          const response = await fetch(this.baseURL, {
+          const response = await this.fetchWithTimeout(this.baseURL, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
@@ -67,9 +92,49 @@ class GroqManager {
       }
     }
 
-    // All models failed - return demo data
-    console.warn("🚨 All models failed, using demo data");
-    return this.getDemoResponse(messages);
+    // Never invent FIR facts when the API is unavailable. The caller provides
+    // a local extraction fallback and lets the citizen review the fields.
+    throw new Error("AI service unavailable. Please review the locally extracted fields.");
+  }
+
+  async chatGemini(messages, maxTokens, temperature) {
+    const systemMessage = messages.find((message) => message.role === "system");
+    const contents = messages
+      .filter((message) => message.role !== "system")
+      .map((message) => ({
+        role: message.role === "assistant" ? "model" : "user",
+        parts: [{ text: message.content }],
+      }));
+
+    const response = await this.fetchWithTimeout(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${encodeURIComponent(this.geminiApiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(systemMessage ? { systemInstruction: { parts: [{ text: systemMessage.content }] } } : {}),
+          contents,
+          generationConfig: {
+            temperature,
+            maxOutputTokens: maxTokens,
+          },
+        }),
+      },
+      25000
+    );
+
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new Error(`Gemini HTTP ${response.status}: ${detail.slice(0, 160)}`);
+    }
+
+    const data = await response.json();
+    const content = data.candidates?.[0]?.content?.parts
+      ?.map((part) => part.text || "")
+      .join("")
+      .trim();
+    if (!content) throw new Error("Gemini returned an empty response");
+    return content;
   }
 
   getDemoResponse(messages) {

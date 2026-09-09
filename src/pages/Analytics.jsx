@@ -4,20 +4,42 @@ import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { BarChart2, TrendingUp, MapPin, ShieldAlert, FileText, ArrowLeft, RefreshCw, Clock, CheckCircle, AlertTriangle } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
+import { useFIRStore } from "@/hooks/useFIRStore";
 
 export default function Analytics() {
   const navigate = useNavigate();
   const [firs,    setFirs]    = useState([]);
   const [loading, setLoading] = useState(true);
   const [station, setStation] = useState(null);
+  const { firs: citizenFIRs } = useFIRStore();
 
   useEffect(() => {
-    const raw = sessionStorage.getItem("police_station");
-    if (!raw) { navigate("/#/police-login"); return; }
-    const s = JSON.parse(raw);
-    setStation(s);
-    fetchFIRs(s);
-  }, []);
+    const raw = sessionStorage.getItem("police_station") || localStorage.getItem("police_station");
+    if (!raw) {
+      // Citizens should see their own offline/session FIRs, not be sent to police login.
+      setFirs(citizenFIRs.map((fir) => ({
+        ...fir,
+        created_at: fir.created_at || fir.savedAt,
+        crime_type: fir.crime_type || fir.crimeType,
+        ipc_sections: fir.ipc_sections || fir.ipcSections || [],
+        incident_latitude: fir.incident_latitude || fir.incidentLatitude,
+        incident_longitude: fir.incident_longitude || fir.incidentLongitude,
+        status: fir.status || "submitted",
+      })));
+      setLoading(false);
+      return;
+    }
+
+    try {
+      const s = JSON.parse(raw);
+      sessionStorage.setItem("police_station", raw);
+      setStation(s);
+      fetchFIRs(s);
+    } catch {
+      sessionStorage.removeItem("police_station");
+      setLoading(false);
+    }
+  }, [citizenFIRs]);
 
   const fetchFIRs = async (s) => {
     setLoading(true);
@@ -87,14 +109,16 @@ export default function Analytics() {
     <div className="min-h-screen bg-gray-50">
       <div className="bg-blue-900 text-white px-4 py-3 flex items-center justify-between sticky top-0 z-10 shadow-lg">
         <div className="flex items-center gap-3">
-          <button onClick={() => navigate("/#/police-dashboard")} className="text-blue-300 hover:text-white">
+          <button onClick={() => navigate(station ? "/police-dashboard" : "/dashboard")} className="text-blue-300 hover:text-white">
             <ArrowLeft className="h-5 w-5" />
           </button>
           <div className="flex items-center gap-2">
             <BarChart2 className="h-5 w-5 text-blue-300" />
             <div>
-              <p className="font-bold text-sm">Crime Analytics</p>
-              {station && <p className="text-blue-300 text-xs">{station.name} · {station.district}</p>}
+              <p className="font-bold text-sm">{station ? "Crime Analytics" : "My FIR Analytics"}</p>
+              <p className="text-blue-300 text-xs">
+                {station ? `${station.name} · ${station.district}` : "Your locally saved complaints"}
+              </p>
             </div>
           </div>
         </div>

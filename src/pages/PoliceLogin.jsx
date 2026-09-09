@@ -1,7 +1,7 @@
 // src/pages/PoliceLogin.jsx
 // ✅ Demo station codes REMOVED (security fix)
 // ✅ Station name auto-lookup as officer types code
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Shield, Lock, Eye, EyeOff, Loader2, AlertCircle, CheckCircle } from "lucide-react";
 import { verifyStationLogin } from "@/lib/supabaseClient";
@@ -15,6 +15,18 @@ export default function PoliceLogin() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [stationName, setStationName] = useState("");
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("police_station");
+      if (saved) {
+        sessionStorage.setItem("police_station", saved);
+        navigate("/police-dashboard", { replace: true });
+      }
+    } catch {
+      // Storage can be unavailable in private browsing; normal login still works.
+    }
+  }, [navigate]);
 
   const handleCodeChange = (val) => {
     const upper = val.toUpperCase().trim();
@@ -55,6 +67,7 @@ export default function PoliceLogin() {
       }
 
       sessionStorage.setItem("police_station", JSON.stringify(station));
+      localStorage.setItem("police_station", JSON.stringify(station));
       navigate("/police-dashboard");
     } catch (err) {
       setError("Login failed. Please try again.");

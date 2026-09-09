@@ -354,6 +354,14 @@ function OTPStep({ citizen, onVerified, onBack }) {
           email: citizen.email,
         })
       );
+      localStorage.setItem(
+        "citizen_user",
+        JSON.stringify({
+          name: citizen.name,
+          phone: citizen.phone,
+          email: citizen.email,
+        })
+      );
       onVerified();
     } else {
       const newAttempts = attempts + 1;
@@ -503,6 +511,18 @@ export default function CitizenLogin() {
   const navigate = useNavigate();
   const [step, setStep] = useState(1);
   const citizenRef = useRef(null);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("citizen_user");
+      if (saved) {
+        sessionStorage.setItem("citizen_user", saved);
+        navigate("/home", { replace: true });
+      }
+    } catch {
+      // Storage can be unavailable in private browsing; OTP login still works.
+    }
+  }, [navigate]);
 
   return (
     <div

@@ -73,7 +73,8 @@ Create a `.env` file in the project root and add the same keys in **Vercel → P
 
 | Variable | Required | Used for |
 |---|---|---|
-| `VITE_GROQ_API_KEY` | ✅ Yes | Speech-correction + FIR field/BNS-section extraction (Groq LLaMA 3.3 70B) |
+| `VITE_GEMINI_API_KEY` | Recommended | Free-tier Gemini speech correction, translation, FIR detail and BNS section extraction |
+| `VITE_GROQ_API_KEY` | Optional | Whisper audio transcription fallback and Groq NLP fallback |
 | `VITE_SUPABASE_URL` | ✅ Yes | Database — FIR storage, police-station lookup |
 | `VITE_SUPABASE_ANON_KEY` | ✅ Yes | Database — public anon key |
 | `VITE_MAPTILER_KEY` | ✅ Yes | Satellite / hybrid / street crime-scene map |

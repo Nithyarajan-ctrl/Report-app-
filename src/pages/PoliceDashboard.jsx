@@ -153,9 +153,18 @@ export default function PoliceDashboard() {
   const [fakeConfirming,setFakeConfirming]= useState(false);
 
   useEffect(() => {
-    const raw = sessionStorage.getItem("police_station");
-    if (!raw) { navigate("/#/police-login"); return; }
-    const s = JSON.parse(raw);
+    const raw = sessionStorage.getItem("police_station") || localStorage.getItem("police_station");
+    if (!raw) { navigate("/police-login"); return; }
+    let s;
+    try {
+      s = JSON.parse(raw);
+    } catch {
+      sessionStorage.removeItem("police_station");
+      localStorage.removeItem("police_station");
+      navigate("/police-login");
+      return;
+    }
+    sessionStorage.setItem("police_station", raw);
     setStation(s);
     fetchFIRs(s);
 
@@ -292,10 +301,17 @@ export default function PoliceDashboard() {
           </div>
         </div>
         <div className="flex items-center gap-3">
+          <button onClick={() => navigate("/analytics")} className="text-blue-300 hover:text-white text-xs font-semibold">
+            Analytics
+          </button>
           <button onClick={() => fetchFIRs(station)} className="text-blue-300 hover:text-white" title="Refresh">
             <RefreshCw className="h-4 w-4" />
           </button>
-          <button onClick={() => { sessionStorage.removeItem("police_station"); navigate("/"); }}
+          <button onClick={() => {
+              sessionStorage.removeItem("police_station");
+              localStorage.removeItem("police_station");
+              navigate("/");
+            }}
             className="flex items-center gap-1.5 text-blue-300 hover:text-white text-xs">
             <LogOut className="h-4 w-4" /> Logout
           </button>

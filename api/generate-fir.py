@@ -365,11 +365,15 @@ def generate_fir(data):
     state    = normalize_state(data.get('locationState', '') or data.get('location_state', '')
                                or data.get('selectedState', '') or data.get('selected_state', ''))
     template = STATE_TEMPLATES.get(state, STATE_TEMPLATES['Tamil Nadu'])
-    tdir     = os.path.join(os.path.dirname(__file__), 'fir_templates')
-    tpath    = os.path.join(tdir, template)
+    base_dir = os.path.dirname(__file__)
+    template_paths = [
+        os.path.join(base_dir, 'fir_templates', template),
+        os.path.join(os.path.dirname(base_dir), 'public', 'fir_templates', template),
+    ]
+    tpath = next((candidate for candidate in template_paths if os.path.exists(candidate)), None)
 
-    if not os.path.exists(tpath):
-        raise FileNotFoundError(f"Template not found: {tpath}")
+    if not tpath:
+        raise FileNotFoundError(f"Template not found: {template}")
 
     # Enrich timestamps
     now = datetime.datetime.now()
@@ -454,3 +458,16 @@ class handler(BaseHTTPRequestHandler):
 
     def log_message(self, format, *args):
         pass  # suppress default logging
+
+
+if __name__ == "__main__":
+    # The Vite dev server uses this stdin/stdout mode for local API requests.
+    try:
+        payload = json.load(__import__('sys').stdin)
+        print(json.dumps(generate_fir(payload)))
+    except FileNotFoundError as error:
+        print(json.dumps({'success': False, 'error': str(error)}))
+        raise SystemExit(1)
+    except Exception as error:
+        print(json.dumps({'success': False, 'error': str(error)}))
+        raise SystemExit(1)
